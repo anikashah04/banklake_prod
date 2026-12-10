@@ -226,8 +226,21 @@ def _result(run, f):
         st.markdown(f"<div class='bl-done warn'>{line} · {gaps} table(s) need attention, see Transformation</div>", unsafe_allow_html=True)
 
 
+def _follow_run_date():
+    """The first time this session sees a run (for example the cold-start build), show that run's date on every page. Later edits are left alone."""
+    run = pipeline_run.current()
+    if not run or st.session_state.get("_bl_run_seen") == run["started"]:
+        return
+    st.session_state["_bl_run_seen"] = run["started"]
+    d = date.fromisoformat(run["report_date"])
+    st.session_state[flow.KEY] = d
+    for k in ("home_date", "ing_date", "tr_date", "rp_date"):
+        st.session_state[k] = d
+
+
 def _run_panel():
     busy = pipeline_run.busy()
+    _follow_run_date()
     with st.container(border=True, key="home_runner"):
         a, _mid, b = st.columns([1.2, 3.2, 1.4], vertical_alignment="bottom")
         with a:
