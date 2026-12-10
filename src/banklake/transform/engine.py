@@ -11,7 +11,7 @@ from datetime import datetime
 
 import duckdb
 
-from .. import meta
+from .. import cancel, meta
 from ..common import DATA, layer_path
 from . import catalog, convert, runtime
 
@@ -154,6 +154,9 @@ def run_proc(pid, report_date, order_id, spark=None, convert_first=True):
             return dict(status="SUCCESS", rows_in=r["rows_in"], rows_out=r["rows_out"], error=None)
         except Exception as e:  # noqa: BLE001 - the script has already written the FAILED audit row
             last = str(e).splitlines()[0][:300] if str(e) else type(e).__name__
+            if cancel.is_set():                         # no retries after Stop
+                last = "Stopped by the user."
+                break
             time.sleep(0.2)
     return dict(status="FAILED", rows_in=0, rows_out=0, error=last)
 
@@ -180,6 +183,7 @@ def start(layer, report_date, targets=None, with_upstream=True):
     with _lock:
         if running():
             raise ValueError("A transformation run is already in progress.")
+        cancel.reset()
         procs = [p for p in catalog.procs_for(layer) if targets is None or p["target"] in targets]
         skipped = []
         if targets is None:
@@ -217,6 +221,9 @@ def _work(order):
         from ..common import get_spark
         spark = get_spark()
         for it in run["items"]:
+            if cancel.is_set():                                   # Stop pressed: leave the rest untouched
+                _set(it, status="SKIPPED", stage="Stopped")
+                continue
             pid = it["proc_id"]
             with _lock:
                 run["current"] = it["target"]
@@ -231,7 +238,8 @@ def _work(order):
                  rows_in=res["rows_in"], rows_out=res["rows_out"], error=res["error"])
         with _lock:
             bad = [i for i in run["items"] if i["status"] != "SUCCESS"]
-            run.update(status="FAILED" if bad else "SUCCESS", ended=time.time(), current=None)
+            run.update(status="FAILED" if bad else "SUCCESS", ended=time.time(), current=None,
+                       error="Stopped by the user." if cancel.is_set() else run.get("error"))
     except Exception as e:  # noqa: BLE001
         with _lock:
             run.update(status="FAILED", ended=time.time(), error=str(e)[:300], current=None)

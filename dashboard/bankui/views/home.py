@@ -233,7 +233,14 @@ def _run_panel():
         with a:
             fresh = flow.ingested_through() is None
             rd = flow.pick_date("Run date", "home_date", default=flow.next_day_to_ingest() if fresh else None)
-        go_ = b.button("Run Entire Pipeline", type="primary", key="home_run_all", disabled=busy, width="stretch")
+        if pipeline_run.running():
+            go_ = False
+            stopping = pipeline_run.stopping()
+            if b.button("Stopping..." if stopping else "Stop run", key="home_stop", icon=":material/stop_circle:", disabled=stopping, width="stretch"):
+                pipeline_run.stop()
+                st.rerun()
+        else:
+            go_ = b.button("Run Entire Pipeline", type="primary", key="home_run_all", disabled=busy, width="stretch")
         if go_:
             try:
                 pipeline_run.start(rd)

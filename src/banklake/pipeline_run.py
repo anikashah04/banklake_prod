@@ -5,7 +5,7 @@ import threading
 import time
 from datetime import date
 
-from . import ingest, meta, sources
+from . import cancel, ingest, meta, sources
 from .transform import engine
 
 _lock = threading.Lock()
@@ -20,6 +20,16 @@ def running() -> bool:
 def busy() -> bool:
     """Anything that writes to the lake is going on (this run, or a single Ingestion or Transformation run)."""
     return running() or ingest.running() or engine.running()
+
+
+def stopping() -> bool:
+    return running() and cancel.is_set()
+
+
+def stop() -> None:
+    """Ask the run to stop. It finishes the table it is on (any running Spark job is cancelled) and starts nothing new."""
+    if running():
+        cancel.request()
 
 
 def current() -> dict | None:
@@ -39,12 +49,14 @@ def _wait(alive):
 
 
 def _work(rd: str, skip_ingest: bool):
+    cancel.sticky = True
     try:
         if not skip_ingest:
             _set(stage="ingest")
             if not ingest.start(rd, pace=0.0, history=True):
                 raise ValueError("An ingestion is already running.")
             _wait(ingest.running)
+            cancel.check()
             snap = ingest.current()
             if snap["status"] == "FAILED" or not any(t["status"] in ("SUCCESS", "SKIPPED") for t in snap["tables"]):
                 raise RuntimeError(snap.get("error") or "Ingestion failed, so nothing could be transformed.")
@@ -53,12 +65,14 @@ def _work(rd: str, skip_ingest: bool):
             _set(ingest_status="SKIPPED")
         results = []
         for stage, layer in (("silver", "silver_transform"), ("gold", "gold")):
+            cancel.check()
             _set(stage=stage)
             try:
                 engine.start(layer, rd, None)         # the whole layer; its unloaded upstream tables (Silver Merge for Silver) run first
             except ValueError as e:
                 raise RuntimeError(str(e)) from e
             _wait(engine.running)
+            cancel.check()
             run = engine.current()
             results.append(run)
             if stage == "silver":
@@ -69,8 +83,13 @@ def _work(rd: str, skip_ingest: bool):
         gold_ok = sum(i["status"] == "SUCCESS" for i in results[1]["items"])
         status = "SUCCESS" if not bad and not skipped and _state["run"]["ingest_status"] in ("SUCCESS", "SKIPPED") else "PARTIAL" if gold_ok else "FAILED"
         _set(stage="done", status=status, order_id=results[1]["order_id"], failed=[i["target"] for i in bad], skipped=skipped, ended=time.time())
+    except cancel.Cancelled:
+        _set(stage="done", status="FAILED", error="Stopped by the user.", ended=time.time())
     except Exception as e:  # noqa: BLE001 - the page must show the reason, never a stuck spinner
-        _set(stage="done", status="FAILED", error=f"{e}", ended=time.time())
+        _set(stage="done", status="FAILED", error="Stopped by the user." if cancel.is_set() else f"{e}", ended=time.time())
+    finally:
+        cancel.sticky = False
+        cancel.force_reset()
 
 
 def start(report_date) -> None:
@@ -78,6 +97,7 @@ def start(report_date) -> None:
     global _thread
     meta.init_db()
     sources.ensure_sources()
+    cancel.force_reset()
     rd = sources.check_business_date(report_date)           # ValueError for a future or malformed date
     if busy():
         raise ValueError("Another run is in progress. Wait for it to finish.")

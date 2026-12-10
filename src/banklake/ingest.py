@@ -21,7 +21,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import meta, sources, vault
+from . import cancel, meta, sources, vault
 from .common import layer_path
 from .schemas import ENTITIES, SOURCES, source_columns
 
@@ -386,7 +386,10 @@ def run(business_date, pace: float = 0.0, hooks: dict | None = None, progress: P
     vault.migrate_legacy()
     try:
         for load, ts in zip(loads, prog.tables):
+            cancel.check()
             _process(load, ts, prog, run_id, bd, pace, hooks or {})
+    except cancel.Cancelled:
+        prog.error = "Stopped by the user."
     except Exception as e:  # noqa: BLE001 - never leave the run marked RUNNING
         prog.error = f"{type(e).__name__}: {e}"
     with prog.lock:
@@ -405,6 +408,7 @@ def start(business_date, pace: float = 0.0, history: bool = False) -> bool:
     global _THREAD, _CURRENT
     if running():
         return False
+    cancel.reset()
     meta.init_db()
     sources.ensure_sources()
     bd = str(sources.check_business_date(business_date))
