@@ -15,4 +15,4 @@ jobs:
       - run: pip install playwright && playwright install --with-deps chromium
       - run: python .github/keepalive.py
         env:
-          APP_URL: https://banklake.streamlit.app
+          APP_URL: https://banklakeapp.streamlit.app
